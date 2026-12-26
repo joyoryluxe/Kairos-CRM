@@ -1,24 +1,27 @@
 import { Response } from 'express';
 import Invoice from '../models/Invoice';
+import Counter from '../models/Counter';
+import { escapeRegex, stripProtected } from '../utils/text';
+import { rangeEnd, rangeStart } from '../utils/ist';
 import { AuthRequest } from '../middleware/authenticate';
+
+/** Next free number after the highest one ever used, even if that invoice was deleted later. */
+const nextInvoiceNumber = async (): Promise<string> => {
+  const used = await Invoice.find({}).select('invoiceNumber');
+  const highest = used.reduce((max, inv) => Math.max(max, Number(inv.invoiceNumber?.match(/KS-(\d+)/)?.[1] || 0)), 0);
+  await Counter.updateOne({ _id: 'invoice' }, { $max: { value: highest } }, { upsert: true });
+  const counter = await Counter.findOneAndUpdate({ _id: 'invoice' }, { $inc: { value: 1 } }, { new: true });
+  return `KS-${String(counter!.value).padStart(3, '0')}`;
+};
 
 // ─── Create a new Invoice ─────────────────────────────────────────────────────
 // Generates a sequential invoice number like KS-001, KS-002, etc.
 export const createInvoice = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    // Determine the next invoice number based on the last created invoice
-    const lastInvoice = await Invoice.findOne().sort({ createdAt: -1 });
-    let nextNum = 1;
-    if (lastInvoice && lastInvoice.invoiceNumber) {
-      const match = lastInvoice.invoiceNumber.match(/KS-(\d+)/);
-      if (match) {
-        nextNum = parseInt(match[1], 10) + 1;
-      }
-    }
-    const invoiceNumber = `KS-${String(nextNum).padStart(3, '0')}`;
+    const invoiceNumber = await nextInvoiceNumber();
 
     const newInvoice = new Invoice({
-      ...req.body,
+      ...stripProtected(req.body),
       invoiceNumber, // Force the auto-generated number
     });
 
@@ -38,19 +41,19 @@ export const getInvoices = async (req: AuthRequest, res: Response): Promise<void
     const filter: Record<string, any> = {};
 
     if (clientName) {
-      filter.clientName = { $regex: clientName as string, $options: 'i' };
+      filter.clientName = { $regex: escapeRegex(clientName), $options: 'i' };
     }
     if (invoiceNumber) {
-      filter.invoiceNumber = { $regex: invoiceNumber as string, $options: 'i' };
+      filter.invoiceNumber = { $regex: escapeRegex(invoiceNumber), $options: 'i' };
     }
     if (clientPhone) {
-      filter.clientPhone = { $regex: clientPhone as string, $options: 'i' };
+      filter.clientPhone = { $regex: escapeRegex(clientPhone), $options: 'i' };
     }
 
     if (dateFrom || dateTo) {
       filter.issuedDate = {};
-      if (dateFrom) filter.issuedDate.$gte = new Date(dateFrom as string);
-      if (dateTo) filter.issuedDate.$lte = new Date(dateTo as string);
+      if (dateFrom) filter.issuedDate.$gte = rangeStart(dateFrom as string);
+      if (dateTo) filter.issuedDate.$lte = rangeEnd(dateTo as string);
     }
 
     const invoices = await Invoice.find(filter).sort({ createdAt: -1 });
@@ -93,7 +96,7 @@ export const updateInvoice = async (req: AuthRequest, res: Response): Promise<vo
     // Do not allow overriding the invoiceNumber from req.body to maintain integrity
     delete req.body.invoiceNumber;
 
-    Object.assign(invoice, req.body);
+    Object.assign(invoice, stripProtected(req.body));
     await invoice.save(); // triggers calculations in pre-save hook
 
     res.status(200).json({ success: true, data: invoice });

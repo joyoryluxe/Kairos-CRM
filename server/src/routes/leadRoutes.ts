@@ -1,28 +1,16 @@
 import { Router } from 'express';
 import {
-  createLead,
-  getLeads,
-  getLead,
-  updateLead,
-  deleteLead,
-  getLeadStats,
+  addActivity, addMeeting, createLead, deleteLead, getAgenda, getLead, getLeads, getLeadStats, updateLead, updateMeeting,
 } from '../controllers/leadController';
-import { authenticate } from '../middleware/authenticate';
 
 const router = Router();
 
-// All lead routes require authentication
-router.use(authenticate);
-
-router.route('/')
-  .post(createLead)
-  .get(getLeads);
-
+router.route('/').post(createLead).get(getLeads);
 router.get('/stats', getLeadStats);
-
-router.route('/:id')
-  .get(getLead)
-  .put(updateLead)
-  .delete(deleteLead);
+router.get('/agenda', getAgenda);
+router.route('/:id').get(getLead).put(updateLead).delete(deleteLead);
+router.post('/:id/activities', addActivity);
+router.post('/:id/meetings', addMeeting);
+router.put('/:id/meetings/:meetingId', updateMeeting);
 
 export default router;

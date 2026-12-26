@@ -6,6 +6,7 @@ import CorporateEvent from '../models/CorporateEvent';
 import Lead from '../models/Lead';
 import Edit from '../models/Edit';
 import Invoice from '../models/Invoice';
+import { escapeRegex } from '../utils/text';
 
 const modelMap: Record<string, any> = {
   maternity: Maternity,
@@ -35,7 +36,7 @@ export const getFieldSuggestions = async (req: AuthRequest, res: Response): Prom
     const suggestions = await Model.aggregate([
       {
         $match: {
-          [field]: { $regex: q, $options: 'i' }
+          [field]: { $regex: escapeRegex(q), $options: 'i' }
         }
       },
       {
@@ -76,7 +77,7 @@ export const getRecordByField = async (req: AuthRequest, res: Response): Promise
     }
 
     const record = await Model.findOne({
-      [field]: q
+      [field]: String(q)
     }).sort({ createdAt: -1 });
 
     if (!record) {

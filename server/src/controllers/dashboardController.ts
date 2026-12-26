@@ -9,6 +9,7 @@ import CorporateEvent from '../models/CorporateEvent';
 import StudioExpense from '../models/StudioExpense';
 import Lead from '../models/Lead';
 import Edit from '../models/Edit';
+import { istDateKey, istDayEnd, istDayStart, istDaysUntil } from '../utils/ist';
 
 // ── helpers ────────────────────────────────────────────────────────────────
 
@@ -77,15 +78,13 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
       return true;
     };
 
-    const userQuery = req.user ? { user: req.user.id } : {};
-
     const [allMaternities, allInfluencers, allCorporateEvents, allStudioExpenses, allLeads, allEdits] = await Promise.all([
       Maternity.find({}),
       Influencer.find({}),
       CorporateEvent.find({}),
       StudioExpense.find({}),
-      Lead.find(userQuery),
-      Edit.find(userQuery),
+      Lead.find({}),
+      Edit.find({}),
     ]);
 
     // Filter by date range — timestamps (createdAt/updatedAt) exist at runtime via
@@ -98,13 +97,6 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
       return null;
     };
 
-    // const maternities = isFiltered
-    //   ? allMaternities.filter(m => isInRange(getDate(m, 'shootDateAndTime', 'updatedAt', 'createdAt')))
-    //   : allMaternities;
-    // const influencers = isFiltered
-    //   ? allInfluencers.filter(i => isInRange(getDate(i, 'shootDateAndTime', 'updatedAt', 'createdAt')))
-    //   : allInfluencers;
-    // const corporateEvents = isFiltered
     const matchesFilter = (doc: any, shootField: string) => {
       if (!isFiltered) return true;
       return isInRange(doc[shootField]);
@@ -162,8 +154,7 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
 
     // ── notifications ─────────────────────────────────────────────────────
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = istDayStart(istDateKey());
 
     const allRecords: any[] = [
       ...maternities.map(m => safeToObject(m, 'Maternity')),
@@ -175,9 +166,7 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
     const leadNotifications = leads
       .filter(l => l.nextFollowUpDate && l.status !== 'Booked' && l.status !== 'Lost')
       .map(l => {
-        const followUp = new Date(l.nextFollowUpDate as any);
-        followUp.setHours(0, 0, 0, 0);
-        const diffDays = Math.ceil((followUp.getTime() - today.getTime()) / 86_400_000);
+        const diffDays = istDaysUntil(l.nextFollowUpDate!);
 
         let priority: 'Moderate' | 'High' | 'Critical' | 'Expired';
         if (diffDays < 0) priority = 'Expired';
@@ -189,7 +178,9 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
         return {
           id: l._id,
           clientName: l.clientName,
-          type: 'leads',
+          recordId: l._id,
+          kind: 'followup',
+          type: 'Leads',
           deadline: l.nextFollowUpDate,
           daysRemaining: diffDays,
           priority,
@@ -204,8 +195,7 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
           const deadline = new Date(deadlineVal);
           if (isNaN(deadline.getTime())) return null;
 
-          deadline.setHours(0, 0, 0, 0);
-          const diffDays = Math.ceil((deadline.getTime() - today.getTime()) / 86_400_000);
+          const diffDays = istDaysUntil(deadline);
 
           let priority: 'Moderate' | 'High' | 'Critical' | 'Expired';
           if (diffDays < 0) priority = 'Expired';
@@ -216,6 +206,8 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
 
           return {
             id: r._id,
+            recordId: r._id,
+            kind: 'deadline',
             clientName: r.clientName || 'Unknown Client',
             type: r.type,
             deadline: deadlineVal,
@@ -229,21 +221,17 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
       });
 
     const birthDateReminders = maternities
-      .filter(m => m.birthDate && m.status !== 'Cancelled' && m.status !== 'Completed')
+      .filter(m => m.birthDate && m.status !== 'Cancelled') // finished shoots too: a birthday is a new booking chance
       .map(m => {
         try {
           const birthDate = new Date(m.birthDate!);
           if (isNaN(birthDate.getTime())) return null;
 
-          // Calculate next occurrence (ignoring year)
-          const nextBirthday = new Date(today.getFullYear(), birthDate.getMonth(), birthDate.getDate());
-
-          // If birthday already passed this year, look at next year
-          if (nextBirthday < today) {
-            nextBirthday.setFullYear(today.getFullYear() + 1);
-          }
-
-          const diffDays = Math.ceil((nextBirthday.getTime() - today.getTime()) / 86_400_000);
+          // Next birthday, on the Indian calendar
+          const monthDay = istDateKey(birthDate).slice(4);
+          const year = Number(istDateKey().slice(0, 4));
+          let diffDays = istDaysUntil(istDayStart(`${year}${monthDay}`));
+          if (diffDays < 0) diffDays = istDaysUntil(istDayStart(`${year + 1}${monthDay}`));
 
           if (diffDays > 7) return null;
 
@@ -268,7 +256,17 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
       .filter(Boolean)
       .sort((a, b) => (a?.daysRemaining ?? 0) - (b?.daysRemaining ?? 0));
 
-    const notifications = [...deliveryNotifications, ...leadNotifications]
+    // Today's and tomorrow's shoots also show in the bell
+    const shootNotifications = allRecords
+      .filter(r => (r?.shootDateAndTime || r?.eventDateAndTime) && !['Completed', 'Cancelled'].includes(r.status))
+      .map(r => {
+        const when = r.shootDateAndTime || r.eventDateAndTime;
+        const diffDays = istDaysUntil(when);
+        if (diffDays < 0 || diffDays > 1) return null;
+        return { id: `${r._id}-shoot`, recordId: r._id, clientName: r.clientName, type: r.type, kind: 'shoot', deadline: when, daysRemaining: diffDays, priority: 'Critical' };
+      });
+
+    const notifications = [...shootNotifications, ...deliveryNotifications, ...leadNotifications]
       .filter(Boolean)
       .sort((a: any, b: any) => (a.daysRemaining ?? 0) - (b.daysRemaining ?? 0));
 
@@ -286,8 +284,7 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
     const recentlyCompleted: any[] = [];
     const sevenDaysAgo = new Date(today);
     sevenDaysAgo.setDate(today.getDate() - 7);
-    const todayMax = new Date(today);
-    todayMax.setHours(23, 59, 59, 999);
+    const todayMax = istDayEnd(istDateKey());
 
     allRecords.forEach(r => {
       if (!r) return;
@@ -368,6 +365,23 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
       }
     });
 
+    leads.forEach(l => {
+      if (l.nextFollowUpDate && l.status !== 'Booked' && l.status !== 'Lost') {
+        calendarEvents.push({
+          id: `${l._id}-followup`, title: `${l.followUpAction || 'Call'}: ${l.clientName}`, start: istDateKey(l.nextFollowUpDate),
+          backgroundColor: '#f59e0b', borderColor: '#f59e0b', allDay: true,
+          extendedProps: { type: 'Lead', status: l.status, recordId: l._id, isDeadline: false, kind: 'followup' },
+        });
+      }
+      l.meetings.filter(m => m.status === 'Scheduled').forEach(m => {
+        calendarEvents.push({
+          id: `${m._id}-meeting`, title: `Meeting: ${l.clientName}`, start: toISO(m.scheduledAt),
+          backgroundColor: '#14b8a6', borderColor: '#14b8a6', allDay: false,
+          extendedProps: { type: 'Lead', status: l.status, recordId: l._id, isDeadline: false, kind: 'meeting' },
+        });
+      });
+    });
+
     // ── upcoming week data ───────────────────────────────────────────────
 
     const upcomingShoots = allRecords
@@ -375,7 +389,7 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
       .map(r => {
         const date = new Date(r.shootDateAndTime ?? r.eventDateAndTime ?? r.receivedDate);
         if (isNaN(date.getTime())) return null;
-        const diffDays = Math.ceil((date.getTime() - today.getTime()) / 86_400_000);
+        const diffDays = istDaysUntil(date);
         // Show everything from today onwards
         if (diffDays >= 0) {
           return {
@@ -396,7 +410,7 @@ export const getDashboardOverview = async (req: AuthRequest, res: Response) => {
       .map(r => {
         const date = new Date(r.deliveryDeadline ?? r.deadline);
         if (isNaN(date.getTime())) return null;
-        const diffDays = Math.ceil((date.getTime() - today.getTime()) / 86_400_000);
+        const diffDays = istDaysUntil(date);
         // Show all upcoming deadlines
         if (diffDays >= 0) {
           return {

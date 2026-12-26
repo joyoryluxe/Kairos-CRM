@@ -60,6 +60,7 @@ export function sanitizeCommonBody(body: any, dateFields: string[] = [], enumFie
 
   // Handle Arrays (Extras, Payments, etc.)
   arrayFields.forEach(field => {
-    body[field] = sanitizeArray(body[field]);
+    // Only touch lists that were actually sent. Otherwise a small update would wipe saved payments.
+    if (field in body) body[field] = sanitizeArray(body[field]);
   });
 }

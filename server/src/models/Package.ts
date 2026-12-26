@@ -1,6 +1,6 @@
 import mongoose, { Document, Schema } from 'mongoose';
 
-export type PackageCategory = 'Maternity' | 'Influencer' | 'Corporate' | 'General';
+export type PackageCategory = 'Maternity' | 'Influencer' | 'Corporate' | 'Edits' | 'General';
 
 export interface IPackage extends Document {
   name: string;
@@ -15,7 +15,7 @@ const PackageSchema: Schema = new Schema(
     name: { type: String, required: true, trim: true },
     category: {
       type: String,
-      enum: ['Maternity', 'Influencer', 'Corporate', 'General'],
+      enum: ['Maternity', 'Influencer', 'Corporate', 'Edits', 'General'],
       required: true,
       default: 'General',
     },

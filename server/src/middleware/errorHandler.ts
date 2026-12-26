@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { ZodError } from "zod";
+import { LeadError } from "../services/leadService";
 
 export interface AppError extends Error {
   statusCode?: number;
@@ -15,12 +16,23 @@ export const errorHandler = (
   if (err instanceof ZodError) {
     res.status(422).json({
       success: false,
-      message: "Validation error",
+      message: err.errors[0]?.message || "Validation error",
       errors: err.errors.map((e) => ({
         field: e.path.join("."),
         message: e.message,
       })),
     });
+    return;
+  }
+
+  if (err instanceof LeadError) {
+    res.status(err.statusCode).json({ success: false, message: err.message, ...err.extra });
+    return;
+  }
+
+  // Bad values and bad ids are the sender's mistake, not a server crash
+  if (err.name === "ValidationError" || err.name === "CastError") {
+    res.status(400).json({ success: false, message: err.message });
     return;
   }
 

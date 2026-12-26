@@ -1,86 +1,11 @@
-// import { Request, Response } from 'express';
-// import Maternity from '../models/Maternity';
-
-// // Create a new Maternity record
-// export const createMaternity = async (req: AuthRequest, res: Response): Promise<void> => {
-//   try {
-//     const maternity = await Maternity.create(req.body);
-//     res.status(201).json({ success: true, data: maternity });
-//   } catch (error: any) {
-//     res.status(400).json({ success: false, message: error.message });
-//   }
-// };
-
-// // Get all Maternity records
-// export const getMaternities = async (req: AuthRequest, res: Response): Promise<void> => {
-//   try {
-//     const maternities = await Maternity.find().sort({ createdAt: -1 });
-//     res.status(200).json({ success: true, count: maternities.length, data: maternities });
-//   } catch (error: any) {
-//     res.status(500).json({ success: false, message: error.message });
-//   }
-// };
-
-// // Get a single Maternity record by ID
-// export const getMaternityById = async (req: AuthRequest, res: Response): Promise<void> => {
-//   try {
-//     const maternity = await Maternity.findById(req.params.id);
-//     if (!maternity) {
-//       res.status(404).json({ success: false, message: 'Maternity record not found' });
-//       return;
-//     }
-//     res.status(200).json({ success: true, data: maternity });
-//   } catch (error: any) {
-//     res.status(500).json({ success: false, message: error.message });
-//   }
-// };
-
-// // Update a Maternity record
-// export const updateMaternity = async (req: AuthRequest, res: Response): Promise<void> => {
-//   try {
-//     const maternity = await Maternity.findByIdAndUpdate(req.params.id, req.body, {
-//       new: true,
-//       runValidators: true,
-//     });
-//     if (!maternity) {
-//       res.status(404).json({ success: false, message: 'Maternity record not found' });
-//       return;
-//     }
-//     res.status(200).json({ success: true, data: maternity });
-//   } catch (error: any) {
-//     res.status(400).json({ success: false, message: error.message });
-//   }
-// };
-
-// // Delete a Maternity record
-// export const deleteMaternity = async (req: AuthRequest, res: Response): Promise<void> => {
-//   try {
-//     const maternity = await Maternity.findByIdAndDelete(req.params.id);
-//     if (!maternity) {
-//       res.status(404).json({ success: false, message: 'Maternity record not found' });
-//       return;
-//     }
-//     res.status(200).json({ success: true, data: {} });
-//   } catch (error: any) {
-//     res.status(500).json({ success: false, message: error.message });
-//   }
-// };
-
-
-
-
-
-
-
-
-
 import { Response } from 'express';
 import Maternity from '../models/Maternity';
 import Package from '../models/Package';
-import { User } from '../models/User';
-import { googleCalendarService } from '../services/googleCalendarService';
+import { syncCalendarEvent, syncShoot } from '../services/calendarSync';
 import { AuthRequest } from '../middleware/authenticate';
 import { sanitizeCommonBody } from '../utils/sanitizer';
+import { escapeRegex, stripProtected } from '../utils/text';
+import { rangeEnd, rangeStart } from '../utils/ist';
 
 // ─── Get all package options (for frontend dropdowns) ──────────────────────────
 export const getPackages = async (_req: AuthRequest, res: Response): Promise<void> => {
@@ -113,26 +38,10 @@ export const createMaternity = async (req: AuthRequest, res: Response): Promise<
       ['extras', 'payments']
     );
 
-    const maternity = new Maternity(req.body);
+    const maternity = new Maternity(stripProtected(req.body));
     await maternity.save(); // triggers pre-save calculations
 
-    // Google Calendar Sync
-    if (maternity.shootDateAndTime && req.user) {
-      const user = await User.findById(req.user.id).select('+googleRefreshToken');
-      if (user?.googleRefreshToken) {
-        const eventId = await googleCalendarService.upsertEvent({
-          summary: `Maternity Shoot: ${maternity.clientName}`,
-          description: `Package: ${maternity.package || 'N/A'}\nPhone: ${maternity.phoneNumber}\nNotes: ${maternity.notes || ''}`,
-          start: maternity.shootDateAndTime,
-          end: new Date(maternity.shootDateAndTime.getTime() + 2 * 60 * 60 * 1000),
-        }, user.googleRefreshToken);
-
-        if (eventId) {
-          maternity.googleCalendarEventId = eventId;
-          await maternity.save();
-        }
-      }
-    }
+    await syncShoot(maternity, 'maternity');
 
     res.status(201).json({ success: true, data: maternity });
   } catch (error: any) {
@@ -168,14 +77,14 @@ export const getMaternities = async (req: AuthRequest, res: Response): Promise<v
     const filter: Record<string, any> = {};
 
     // 1. Case-insensitive regex filters
-    if (clientName) filter.clientName = { $regex: clientName, $options: 'i' };
-    if (phoneNumber) filter.phoneNumber = { $regex: phoneNumber, $options: 'i' };
-    if (babyName) filter.babyName = { $regex: babyName, $options: 'i' };
+    if (clientName) filter.clientName = { $regex: escapeRegex(clientName), $options: 'i' };
+    if (phoneNumber) filter.phoneNumber = { $regex: escapeRegex(phoneNumber), $options: 'i' };
+    if (babyName) filter.babyName = { $regex: escapeRegex(babyName), $options: 'i' };
     if (birthDate) filter.birthDate = birthDate;
-    if (referredBy) filter.referredBy = { $regex: referredBy, $options: 'i' };
-    if (notes) filter.notes = { $regex: notes, $options: 'i' };
+    if (referredBy) filter.referredBy = { $regex: escapeRegex(referredBy), $options: 'i' };
+    if (notes) filter.notes = { $regex: escapeRegex(notes), $options: 'i' };
     if (city) {
-      filter['address.city'] = { $regex: city, $options: 'i' };
+      filter['address.city'] = { $regex: escapeRegex(city), $options: 'i' };
     }
 
     // 2. Exact match filters
@@ -185,14 +94,14 @@ export const getMaternities = async (req: AuthRequest, res: Response): Promise<v
     // 3. Date range filters
     if (shootDateFrom || shootDateTo) {
       filter.shootDateAndTime = {};
-      if (shootDateFrom) filter.shootDateAndTime.$gte = new Date(shootDateFrom as string);
-      if (shootDateTo) filter.shootDateAndTime.$lte = new Date(shootDateTo as string);
+      if (shootDateFrom) filter.shootDateAndTime.$gte = rangeStart(shootDateFrom as string);
+      if (shootDateTo) filter.shootDateAndTime.$lte = rangeEnd(shootDateTo as string);
     }
 
     if (deliveryDeadlineFrom || deliveryDeadlineTo) {
       filter.deliveryDeadline = {};
-      if (deliveryDeadlineFrom) filter.deliveryDeadline.$gte = new Date(deliveryDeadlineFrom as string);
-      if (deliveryDeadlineTo) filter.deliveryDeadline.$lte = new Date(deliveryDeadlineTo as string);
+      if (deliveryDeadlineFrom) filter.deliveryDeadline.$gte = rangeStart(deliveryDeadlineFrom as string);
+      if (deliveryDeadlineTo) filter.deliveryDeadline.$lte = rangeEnd(deliveryDeadlineTo as string);
     }
 
     // 4. Payment Status
@@ -265,27 +174,10 @@ export const updateMaternity = async (req: AuthRequest, res: Response): Promise<
       ['extras', 'payments']
     );
 
-    Object.assign(maternity, req.body);
+    Object.assign(maternity, stripProtected(req.body));
     await maternity.save(); // triggers pre-save recalculation
 
-    // Google Calendar Sync
-    if (maternity.shootDateAndTime && req.user) {
-      const user = await User.findById(req.user.id).select('+googleRefreshToken');
-      if (user?.googleRefreshToken) {
-        const eventId = await googleCalendarService.upsertEvent({
-          id: maternity.googleCalendarEventId,
-          summary: `Maternity Shoot: ${maternity.clientName}`,
-          description: `Package: ${maternity.package || 'N/A'}\nPhone: ${maternity.phoneNumber}\nNotes: ${maternity.notes || ''}`,
-          start: maternity.shootDateAndTime,
-          end: new Date(maternity.shootDateAndTime.getTime() + 2 * 60 * 60 * 1000),
-        }, user.googleRefreshToken);
-
-        if (eventId && eventId !== maternity.googleCalendarEventId) {
-          maternity.googleCalendarEventId = eventId;
-          await maternity.save();
-        }
-      }
-    }
+    await syncShoot(maternity, 'maternity');
 
     res.status(200).json({ success: true, data: maternity });
   } catch (error: any) {
@@ -320,19 +212,7 @@ export const addPayment = async (req: AuthRequest, res: Response): Promise<void>
     maternity.payments.push({ amount, date: new Date(), note });
     await maternity.save();
 
-    // Google Calendar Sync (Description might contain payment info)
-    if (maternity.shootDateAndTime && req.user) {
-      const user = await User.findById(req.user.id).select('+googleRefreshToken');
-      if (user?.googleRefreshToken) {
-        await googleCalendarService.upsertEvent({
-          id: maternity.googleCalendarEventId,
-          summary: `Maternity Shoot: ${maternity.clientName}`,
-          description: `Package: ${maternity.package || 'N/A'}\nPhone: ${maternity.phoneNumber}\nNotes: ${maternity.notes || ''}`,
-          start: maternity.shootDateAndTime,
-          end: new Date(maternity.shootDateAndTime.getTime() + 2 * 60 * 60 * 1000),
-        }, user.googleRefreshToken);
-      }
-    }
+    await syncShoot(maternity, 'maternity');
 
     res.status(200).json({
       success: true,
@@ -366,19 +246,7 @@ export const addExtra = async (req: AuthRequest, res: Response): Promise<void> =
     maternity.extras.push({ description, amount });
     await maternity.save();
 
-    // Google Calendar Sync
-    if (maternity.shootDateAndTime && req.user) {
-      const user = await User.findById(req.user.id).select('+googleRefreshToken');
-      if (user?.googleRefreshToken) {
-        await googleCalendarService.upsertEvent({
-          id: maternity.googleCalendarEventId,
-          summary: `Maternity Shoot: ${maternity.clientName}`,
-          description: `Package: ${maternity.package || 'N/A'}\nPhone: ${maternity.phoneNumber}\nNotes: ${maternity.notes || ''}`,
-          start: maternity.shootDateAndTime,
-          end: new Date(maternity.shootDateAndTime.getTime() + 2 * 60 * 60 * 1000),
-        }, user.googleRefreshToken);
-      }
-    }
+    await syncShoot(maternity, 'maternity');
 
     res.status(200).json({
       success: true,
@@ -430,12 +298,7 @@ export const deleteMaternity = async (req: AuthRequest, res: Response): Promise<
       return;
     }
 
-    if (maternity.googleCalendarEventId && req.user) {
-      const user = await User.findById(req.user.id).select('+googleRefreshToken');
-      if (user?.googleRefreshToken) {
-        await googleCalendarService.deleteEvent(maternity.googleCalendarEventId, user.googleRefreshToken);
-      }
-    }
+    await syncCalendarEvent(maternity.googleCalendarEventId, null);
 
     await Maternity.findByIdAndDelete(req.params.id);
 

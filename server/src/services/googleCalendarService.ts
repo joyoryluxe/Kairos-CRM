@@ -23,6 +23,7 @@ export interface CalendarEventData {
   start: Date;
   end: Date;
   location?: string;
+  allDay?: boolean; // start/end are read as plain dates
 }
 
 class GoogleCalendarService {
@@ -57,14 +58,12 @@ class GoogleCalendarService {
       summary: eventData.summary,
       description: eventData.description,
       location: eventData.location,
-      start: {
-        dateTime: eventData.start instanceof Date ? eventData.start.toISOString() : new Date(eventData.start).toISOString(),
-        timeZone: 'UTC',
-      },
-      end: {
-        dateTime: eventData.end instanceof Date ? eventData.end.toISOString() : new Date(eventData.end).toISOString(),
-        timeZone: 'UTC',
-      },
+      start: eventData.allDay
+        ? { date: eventData.start.toISOString().slice(0, 10) }
+        : { dateTime: new Date(eventData.start).toISOString(), timeZone: 'Asia/Kolkata' },
+      end: eventData.allDay
+        ? { date: eventData.end.toISOString().slice(0, 10) }
+        : { dateTime: new Date(eventData.end).toISOString(), timeZone: 'Asia/Kolkata' },
     };
 
     try {
@@ -125,6 +124,8 @@ class GoogleCalendarService {
       });
       return true;
     } catch (error: any) {
+      const status = error.status ?? error.response?.status;
+      if (status === 404 || status === 410) return true; // already gone from the calendar
       console.error('Error deleting Google Calendar event:', error.message);
       const errPayload = error.response?.data?.error || error.message;
       if (errPayload === 'invalid_grant' || error.message === 'invalid_grant') {

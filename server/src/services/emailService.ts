@@ -31,7 +31,9 @@ class EmailService {
    */
   async sendEmail(options: EmailOptions): Promise<void> {
     try {
-      const templatePath = path.join(__dirname, '../templates/emails', `${options.template}.hbs`);
+      const templatePath =
+        // Works both from src/ and from the built dist/ folder, which has no templates in it
+        path.resolve(__dirname, '../../src/templates/emails', `${options.template}.hbs`);
       const templateSource = await fs.readFile(templatePath, 'utf8');
       const compiledTemplate = handlebars.compile(templateSource);
       const html = compiledTemplate(options.context);

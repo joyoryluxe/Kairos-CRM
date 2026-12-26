@@ -1,34 +1,20 @@
 import mongoose from "mongoose";
 import { env } from "./env";
 
-let isConnected = false;
+mongoose.set("strictQuery", true);
+mongoose.connection.on("disconnected", () => console.warn("MongoDB disconnected, reconnecting…"));
+mongoose.connection.on("error", (err) => console.error("MongoDB error:", err.message));
 
+/** Keeps trying until the database answers, so a slow start does not leave the CRM dead. */
 export const connectDB = async (): Promise<void> => {
-  if (isConnected) return;
-
-  try {
-    mongoose.set("strictQuery", false);
-
-    await mongoose.connect(env.MONGO_URI, {
-      maxPoolSize: 20,
-      minPoolSize: 5,
-      serverSelectionTimeoutMS: 15000,
-      socketTimeoutMS: 60000,
-    });
-
-    isConnected = true;
-    console.log(`✅  MongoDB connected: ${mongoose.connection.host}`);
-  } catch (error) {
-    console.error("❌  MongoDB connection failed:", error instanceof Error ? error.message : error);
-    // Don't process.exit — let the app stay up and retry
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await mongoose.connect(env.MONGO_URI, { maxPoolSize: 20, serverSelectionTimeoutMS: 15000, socketTimeoutMS: 60000 });
+      console.log(`MongoDB connected: ${mongoose.connection.host}`);
+      return;
+    } catch (error) {
+      console.error(`MongoDB connection failed (try ${attempt}):`, error instanceof Error ? error.message : error);
+      await new Promise((resolve) => setTimeout(resolve, Math.min(attempt * 5000, 30000)));
+    }
   }
-
-  mongoose.connection.on("disconnected", () => {
-    isConnected = false;
-    console.warn("⚠️   MongoDB disconnected. Retrying...");
-  });
-
-  mongoose.connection.on("error", (err) => {
-    console.error("❌  MongoDB error:", err);
-  });
 };
