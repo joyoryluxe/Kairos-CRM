@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import StudioExpense from '../models/StudioExpense';
 import { AuthRequest } from '../middleware/authenticate';
+import { rangeEnd, rangeStart } from '../utils/ist';
 
 // ─── Create ───────────────────────────────────────────────────────────────────
 export const createStudioExpense = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -20,8 +21,8 @@ export const getStudioExpenses = async (req: AuthRequest, res: Response): Promis
 
     if (startDate || endDate) {
       query.date = {};
-      if (startDate) query.date.$gte = new Date(startDate as string);
-      if (endDate) query.date.$lte = new Date(endDate as string);
+      if (startDate) query.date.$gte = rangeStart(startDate as string);
+      if (endDate) query.date.$lte = rangeEnd(endDate as string);
     }
 
     if (category) {

@@ -1,181 +1,10 @@
-// import { Response } from 'express';
-// import Influencer from '../models/Influencer';
-// import { User } from '../models/User';
-// import { googleCalendarService } from '../services/googleCalendarService';
-// import { AuthRequest } from '../middleware/authenticate';
-
-// // Create a new Influencer record
-// export const createInfluencer = async (req: AuthRequest, res: Response): Promise<void> => {
-//   try {
-//     // Normalize date fields: convert empty strings to null to avoid Mongoose validation errors
-//     if (req.body.shootDateAndTime === "") req.body.shootDateAndTime = null;
-//     if (req.body.deliveryDeadline === "") req.body.deliveryDeadline = null;
-
-//     // Ensure extras and payments are arrays if provided
-//     if (req.body.extras === "") req.body.extras = [];
-//     if (req.body.payments === "") req.body.payments = [];
-
-//     // Normalize dates inside payments array
-//     if (Array.isArray(req.body.payments)) {
-//       req.body.payments.forEach((p: any) => {
-//         if (p.date === "") p.date = null;
-//       });
-//     }
-
-//     const influencer = await Influencer.create(req.body);
-
-//     // Google Calendar Sync
-//     if (influencer.shootDateAndTime && req.user) {
-//       const user = await User.findById(req.user.id).select('+googleRefreshToken');
-//       if (user?.googleRefreshToken) {
-//         const eventId = await googleCalendarService.upsertEvent({
-//           summary: `Influencer Shoot: ${influencer.clientName}`,
-//           description: `Shoot: ${influencer.shootName || 'N/A'}\nPhone: ${influencer.phoneNumber}\nInsta: ${influencer.instaId || 'N/A'}`,
-//           start: influencer.shootDateAndTime,
-//           end: new Date(influencer.shootDateAndTime.getTime() + 2 * 60 * 60 * 1000),
-//         }, user.googleRefreshToken);
-
-//         if (eventId) {
-//           influencer.googleCalendarEventId = eventId;
-//           await influencer.save();
-//         }
-//       }
-//     }
-
-//     res.status(201).json({ success: true, data: influencer });
-//   } catch (error: any) {
-//     res.status(400).json({ success: false, message: error.message });
-//   }
-// };
-
-// // Get all Influencer records
-// export const getInfluencers = async (req: AuthRequest, res: Response): Promise<void> => {
-//   try {
-//     const queryObj = { ...req.query };
-
-//     // Remove pagination/sort fields if they exist from typical express usage
-//     const excludedFields = ['page', 'sort', 'limit', 'fields'];
-//     excludedFields.forEach(el => delete queryObj[el]);
-
-//     // Apply regex search for string fields for partial matching
-//     const stringFields = ['clientName', 'phoneNumber', 'instaId', 'referredBy', 'shootName'];
-//     stringFields.forEach(field => {
-//       if (queryObj[field]) {
-//         queryObj[field] = { $regex: queryObj[field], $options: 'i' };
-//       }
-//     });
-
-//     // Exact matches for package, status, etc., will remain as strings in queryObj.
-//     const influencers = await Influencer.find(queryObj).sort({ createdAt: -1 });
-//     res.status(200).json({ success: true, count: influencers.length, data: influencers });
-//   } catch (error: any) {
-//     res.status(500).json({ success: false, message: error.message });
-//   }
-// };
-
-// // Get a single Influencer record by ID
-// export const getInfluencerById = async (req: AuthRequest, res: Response): Promise<void> => {
-//   try {
-//     const influencer = await Influencer.findById(req.params.id);
-//     if (!influencer) {
-//       res.status(404).json({ success: false, message: 'Influencer record not found' });
-//       return;
-//     }
-//     res.status(200).json({ success: true, data: influencer });
-//   } catch (error: any) {
-//     res.status(500).json({ success: false, message: error.message });
-//   }
-// };
-
-// // Update an Influencer record
-// export const updateInfluencer = async (req: AuthRequest, res: Response): Promise<void> => {
-//   try {
-//     // Normalize date fields: convert empty strings to null to avoid Mongoose validation errors
-//     if (req.body.shootDateAndTime === "") req.body.shootDateAndTime = null;
-//     if (req.body.deliveryDeadline === "") req.body.deliveryDeadline = null;
-
-//     // Normalize dates inside payments array if it's being updated
-//     if (Array.isArray(req.body.payments)) {
-//       req.body.payments.forEach((p: any) => {
-//         if (p.date === "") p.date = null;
-//       });
-//     }
-
-//     const influencer = await Influencer.findByIdAndUpdate(req.params.id, req.body, {
-//       new: true,
-//       runValidators: true,
-//     });
-//     if (!influencer) {
-//       res.status(404).json({ success: false, message: 'Influencer record not found' });
-//       return;
-//     }
-
-//     // Google Calendar Sync
-//     if (influencer.shootDateAndTime && req.user) {
-//       const user = await User.findById(req.user.id).select('+googleRefreshToken');
-//       if (user?.googleRefreshToken) {
-//         const eventId = await googleCalendarService.upsertEvent({
-//           id: influencer.googleCalendarEventId,
-//           summary: `Influencer Shoot: ${influencer.clientName}`,
-//           description: `Shoot: ${influencer.shootName || 'N/A'}\nPhone: ${influencer.phoneNumber}\nInsta: ${influencer.instaId || 'N/A'}`,
-//           start: influencer.shootDateAndTime,
-//           end: new Date(influencer.shootDateAndTime.getTime() + 2 * 60 * 60 * 1000),
-//         }, user.googleRefreshToken);
-
-//         if (eventId && eventId !== influencer.googleCalendarEventId) {
-//           influencer.googleCalendarEventId = eventId;
-//           await influencer.save();
-//         }
-//       }
-//     }
-
-//     res.status(200).json({ success: true, data: influencer });
-//   } catch (error: any) {
-//     res.status(400).json({ success: false, message: error.message });
-//   }
-// };
-
-// // Delete an Influencer record
-// export const deleteInfluencer = async (req: AuthRequest, res: Response): Promise<void> => {
-//   try {
-//     const influencer = await Influencer.findByIdAndDelete(req.params.id);
-//     if (!influencer) {
-//       res.status(404).json({ success: false, message: 'Influencer record not found' });
-//       return;
-//     }
-//     if (influencer.googleCalendarEventId && req.user) {
-//       const user = await User.findById(req.user.id).select('+googleRefreshToken');
-//       if (user?.googleRefreshToken) {
-//         await googleCalendarService.deleteEvent(influencer.googleCalendarEventId, user.googleRefreshToken);
-//       }
-//     }
-
-//     res.status(200).json({ success: true, data: {} });
-//   } catch (error: any) {
-//     res.status(500).json({ success: false, message: error.message });
-//   }
-// };
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import { Response } from 'express';
 import Influencer from '../models/Influencer';
-import { User } from '../models/User';
-import { googleCalendarService } from '../services/googleCalendarService';
+import { syncCalendarEvent, syncShoot } from '../services/calendarSync';
 import { AuthRequest } from '../middleware/authenticate';
 import { sanitizeCommonBody } from '../utils/sanitizer';
+import { escapeRegex, stripProtected } from '../utils/text';
+import { rangeEnd, rangeStart } from '../utils/ist';
 
 // ─── Create ───────────────────────────────────────────────────────────────────
 export const createInfluencer = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -187,27 +16,9 @@ export const createInfluencer = async (req: AuthRequest, res: Response): Promise
       ['extras', 'payments']
     );
 
-    const influencer = await Influencer.create(req.body);
+    const influencer = await Influencer.create(stripProtected(req.body));
 
-    // Google Calendar Sync
-    if (influencer.shootDateAndTime && req.user) {
-      const user = await User.findById(req.user.id).select('+googleRefreshToken');
-      if (user?.googleRefreshToken) {
-        const eventId = await googleCalendarService.upsertEvent(
-          {
-            summary: `Influencer Shoot: ${influencer.clientName}`,
-            description: `Shoot: ${influencer.shootName || 'N/A'}\nPhone: ${influencer.phoneNumber}\nInsta: ${influencer.instaId || 'N/A'}`,
-            start: influencer.shootDateAndTime,
-            end: new Date(influencer.shootDateAndTime.getTime() + 2 * 60 * 60 * 1000),
-          },
-          user.googleRefreshToken,
-        );
-        if (eventId) {
-          influencer.googleCalendarEventId = eventId;
-          await influencer.save();
-        }
-      }
-    }
+    await syncShoot(influencer, 'influencer');
 
     res.status(201).json({ success: true, data: influencer });
   } catch (error: any) {
@@ -240,12 +51,12 @@ export const getInfluencers = async (req: AuthRequest, res: Response): Promise<v
     const filter: any = {};
 
     // Text search fields (Case-insensitive regex)
-    if (clientName) filter.clientName = { $regex: clientName, $options: 'i' };
-    if (phoneNumber) filter.phoneNumber = { $regex: phoneNumber, $options: 'i' };
-    if (instaId) filter.instaId = { $regex: instaId, $options: 'i' };
-    if (referredBy) filter.referredBy = { $regex: referredBy, $options: 'i' };
-    if (shootName) filter.shootName = { $regex: shootName, $options: 'i' };
-    if (city) filter['address.city'] = { $regex: city, $options: 'i' };
+    if (clientName) filter.clientName = { $regex: escapeRegex(clientName), $options: 'i' };
+    if (phoneNumber) filter.phoneNumber = { $regex: escapeRegex(phoneNumber), $options: 'i' };
+    if (instaId) filter.instaId = { $regex: escapeRegex(instaId), $options: 'i' };
+    if (referredBy) filter.referredBy = { $regex: escapeRegex(referredBy), $options: 'i' };
+    if (shootName) filter.shootName = { $regex: escapeRegex(shootName), $options: 'i' };
+    if (city) filter['address.city'] = { $regex: escapeRegex(city), $options: 'i' };
 
     // Exact match fields
     if (status) filter.status = status;
@@ -254,15 +65,15 @@ export const getInfluencers = async (req: AuthRequest, res: Response): Promise<v
     // Date Range: Shoot Date
     if (shootDateFrom || shootDateTo) {
       filter.shootDateAndTime = {};
-      if (shootDateFrom) filter.shootDateAndTime.$gte = new Date(shootDateFrom as string);
-      if (shootDateTo) filter.shootDateAndTime.$lte = new Date(shootDateTo as string);
+      if (shootDateFrom) filter.shootDateAndTime.$gte = rangeStart(shootDateFrom as string);
+      if (shootDateTo) filter.shootDateAndTime.$lte = rangeEnd(shootDateTo as string);
     }
 
     // Date Range: Delivery Deadline
     if (deliveryDeadlineFrom || deliveryDeadlineTo) {
       filter.deliveryDeadline = {};
-      if (deliveryDeadlineFrom) filter.deliveryDeadline.$gte = new Date(deliveryDeadlineFrom as string);
-      if (deliveryDeadlineTo) filter.deliveryDeadline.$lte = new Date(deliveryDeadlineTo as string);
+      if (deliveryDeadlineFrom) filter.deliveryDeadline.$gte = rangeStart(deliveryDeadlineFrom as string);
+      if (deliveryDeadlineTo) filter.deliveryDeadline.$lte = rangeEnd(deliveryDeadlineTo as string);
     }
 
     // Payment Status
@@ -325,35 +136,16 @@ export const updateInfluencer = async (req: AuthRequest, res: Response): Promise
       ['extras', 'payments']
     );
 
-    const influencer = await Influencer.findByIdAndUpdate(req.params.id, req.body, {
-      new: true,
-      runValidators: true,
-    });
+    const influencer = await Influencer.findById(req.params.id);
     if (!influencer) {
       res.status(404).json({ success: false, message: 'Influencer record not found' });
       return;
     }
+    // Totals are worked out from the full saved record, so a small change can never reset them.
+    Object.assign(influencer, stripProtected(req.body));
+    await influencer.save();
 
-    // Google Calendar Sync
-    if (influencer.shootDateAndTime && req.user) {
-      const user = await User.findById(req.user.id).select('+googleRefreshToken');
-      if (user?.googleRefreshToken) {
-        const eventId = await googleCalendarService.upsertEvent(
-          {
-            id: influencer.googleCalendarEventId,
-            summary: `Influencer Shoot: ${influencer.clientName}`,
-            description: `Shoot: ${influencer.shootName || 'N/A'}\nPhone: ${influencer.phoneNumber}\nInsta: ${influencer.instaId || 'N/A'}`,
-            start: influencer.shootDateAndTime,
-            end: new Date(influencer.shootDateAndTime.getTime() + 2 * 60 * 60 * 1000),
-          },
-          user.googleRefreshToken,
-        );
-        if (eventId && eventId !== influencer.googleCalendarEventId) {
-          influencer.googleCalendarEventId = eventId;
-          await influencer.save();
-        }
-      }
-    }
+    await syncShoot(influencer, 'influencer');
 
     res.status(200).json({ success: true, data: influencer });
   } catch (error: any) {
@@ -370,15 +162,7 @@ export const deleteInfluencer = async (req: AuthRequest, res: Response): Promise
       res.status(404).json({ success: false, message: 'Influencer record not found' });
       return;
     }
-    if (influencer.googleCalendarEventId && req.user) {
-      const user = await User.findById(req.user.id).select('+googleRefreshToken');
-      if (user?.googleRefreshToken) {
-        await googleCalendarService.deleteEvent(
-          influencer.googleCalendarEventId,
-          user.googleRefreshToken,
-        );
-      }
-    }
+    await syncCalendarEvent(influencer.googleCalendarEventId, null);
     res.status(200).json({ success: true, data: {} });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

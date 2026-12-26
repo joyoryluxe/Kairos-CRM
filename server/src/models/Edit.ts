@@ -109,7 +109,8 @@ EditSchema.index({ user: 1, deadline: 1 });
 
 // ─── Auto-Calculate Before Save ────────────────────────────────────────────────
 EditSchema.pre<IEdit>('save', async function (next) {
-  if (this.package && (this.packagePrice === 0 || this.isModified('package'))) {
+  // A price typed by hand (after bargaining) always wins over the package's list price.
+  if (this.package && !this.packagePrice) {
     const pkg = await Package.findOne({ name: this.package, category: 'Edits', isActive: true });
     if (pkg) {
       this.packagePrice = pkg.price;
@@ -121,49 +122,6 @@ EditSchema.pre<IEdit>('save', async function (next) {
   this.advance = (this.payments || []).reduce((sum: number, p: IPayment) => sum + (p.amount || 0), 0);
   this.balance = this.total - this.advance;
   this.profit = this.total - (this.expenses || 0);
-
-  next();
-});
-
-// ─── Also run calculations on findByIdAndUpdate ────────────────────────────────
-EditSchema.pre('findOneAndUpdate', async function (next) {
-  const update = this.getUpdate() as any;
-  if (!update) return next();
-
-  const packageName = update.package ?? update['$set']?.package;
-  let packagePrice = update.packagePrice ?? update['$set']?.packagePrice ?? 0;
-  
-  if (packageName && packagePrice === 0) {
-    const pkg = await Package.findOne({ name: packageName, category: 'Edits', isActive: true });
-    if (pkg) {
-      packagePrice = pkg.price;
-    }
-  }
-
-  const extras = update.extras ?? update['$set']?.extras ?? [];
-  const payments = update.payments ?? update['$set']?.payments ?? [];
-  
-  const extrasTotal = extras.reduce((sum: number, e: any) => sum + (e.amount || 0), 0);
-  const advance = payments.reduce((sum: number, p: any) => sum + (p.amount || 0), 0);
-  
-  const total = packagePrice + extrasTotal;
-  const balance = total - advance;
-  
-  const expenses = update.expenses ?? update['$set']?.expenses ?? 0;
-  const profit = total - expenses;
-  
-  this.setUpdate({
-    ...update,
-    $set: {
-      ...(update['$set'] || {}),
-      packagePrice,
-      extrasTotal,
-      advance,
-      total,
-      balance,
-      profit
-    },
-  });
 
   next();
 });

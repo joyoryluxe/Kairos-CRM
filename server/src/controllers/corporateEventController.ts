@@ -1,9 +1,10 @@
 import { Response } from 'express';
 import CorporateEvent from '../models/CorporateEvent';
-import { User } from '../models/User';
-import { googleCalendarService } from '../services/googleCalendarService';
+import { syncCalendarEvent, syncShoot } from '../services/calendarSync';
 import { AuthRequest } from '../middleware/authenticate';
 import { sanitizeCommonBody } from '../utils/sanitizer';
+import { escapeRegex, stripProtected } from '../utils/text';
+import { rangeEnd, rangeStart } from '../utils/ist';
 
 // Create a new Corporate Event record
 export const createCorporateEvent = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -16,25 +17,9 @@ export const createCorporateEvent = async (req: AuthRequest, res: Response): Pro
       ['extras', 'payments']
     );
 
-    const corporateEvent = await CorporateEvent.create(req.body);
+    const corporateEvent = await CorporateEvent.create(stripProtected(req.body));
 
-    // Google Calendar Sync
-    if (corporateEvent.eventDateAndTime && req.user) {
-      const user = await User.findById(req.user.id).select('+googleRefreshToken');
-      if (user?.googleRefreshToken) {
-        const eventId = await googleCalendarService.upsertEvent({
-          summary: `Corporate Event: ${corporateEvent.clientName}`,
-          description: `Event: ${corporateEvent.eventName || 'N/A'}\nPhone: ${corporateEvent.phoneNumber}\nPackage: ${corporateEvent.package || 'N/A'}`,
-          start: corporateEvent.eventDateAndTime,
-          end: new Date(corporateEvent.eventDateAndTime.getTime() + 4 * 60 * 60 * 1000),
-        }, user.googleRefreshToken);
-
-        if (eventId) {
-          corporateEvent.googleCalendarEventId = eventId;
-          await corporateEvent.save();
-        }
-      }
-    }
+    await syncShoot(corporateEvent, 'corporate');
 
     res.status(201).json({ success: true, data: corporateEvent });
   } catch (error: any) {
@@ -64,12 +49,12 @@ export const getCorporateEvents = async (req: AuthRequest, res: Response): Promi
     const filter: Record<string, any> = {};
 
     // 1. Case-insensitive regex filters
-    if (clientName) filter.clientName = { $regex: clientName, $options: 'i' };
-    if (phoneNumber) filter.phoneNumber = { $regex: phoneNumber, $options: 'i' };
-    if (eventName) filter.eventName = { $regex: eventName, $options: 'i' };
-    if (notes) filter.notes = { $regex: notes, $options: 'i' };
+    if (clientName) filter.clientName = { $regex: escapeRegex(clientName), $options: 'i' };
+    if (phoneNumber) filter.phoneNumber = { $regex: escapeRegex(phoneNumber), $options: 'i' };
+    if (eventName) filter.eventName = { $regex: escapeRegex(eventName), $options: 'i' };
+    if (notes) filter.notes = { $regex: escapeRegex(notes), $options: 'i' };
     if (city) {
-      filter['address.city'] = { $regex: city, $options: 'i' };
+      filter['address.city'] = { $regex: escapeRegex(city), $options: 'i' };
     }
 
     // 2. Exact match filters
@@ -79,14 +64,14 @@ export const getCorporateEvents = async (req: AuthRequest, res: Response): Promi
     // 3. Date range filters
     if (eventDateFrom || eventDateTo) {
       filter.eventDateAndTime = {};
-      if (eventDateFrom) filter.eventDateAndTime.$gte = new Date(eventDateFrom as string);
-      if (eventDateTo) filter.eventDateAndTime.$lte = new Date(eventDateTo as string);
+      if (eventDateFrom) filter.eventDateAndTime.$gte = rangeStart(eventDateFrom as string);
+      if (eventDateTo) filter.eventDateAndTime.$lte = rangeEnd(eventDateTo as string);
     }
 
     if (deliveryDeadlineFrom || deliveryDeadlineTo) {
       filter.deliveryDeadline = {};
-      if (deliveryDeadlineFrom) filter.deliveryDeadline.$gte = new Date(deliveryDeadlineFrom as string);
-      if (deliveryDeadlineTo) filter.deliveryDeadline.$lte = new Date(deliveryDeadlineTo as string);
+      if (deliveryDeadlineFrom) filter.deliveryDeadline.$gte = rangeStart(deliveryDeadlineFrom as string);
+      if (deliveryDeadlineTo) filter.deliveryDeadline.$lte = rangeEnd(deliveryDeadlineTo as string);
     }
 
     // 4. Payment Status
@@ -150,33 +135,16 @@ export const updateCorporateEvent = async (req: AuthRequest, res: Response): Pro
       ['extras', 'payments']
     );
 
-    const corporateEvent = await CorporateEvent.findByIdAndUpdate(req.params.id, req.body, {
-      new: true,
-      runValidators: true,
-    });
+    const corporateEvent = await CorporateEvent.findById(req.params.id);
     if (!corporateEvent) {
       res.status(404).json({ success: false, message: 'Corporate Event record not found' });
       return;
     }
+    // Totals are worked out from the full saved record, so a small change can never reset them.
+    Object.assign(corporateEvent, stripProtected(req.body));
+    await corporateEvent.save();
 
-    // Google Calendar Sync
-    if (corporateEvent.eventDateAndTime && req.user) {
-      const user = await User.findById(req.user.id).select('+googleRefreshToken');
-      if (user?.googleRefreshToken) {
-        const eventId = await googleCalendarService.upsertEvent({
-          id: corporateEvent.googleCalendarEventId,
-          summary: `Corporate Event: ${corporateEvent.clientName}`,
-          description: `Event: ${corporateEvent.eventName || 'N/A'}\nPhone: ${corporateEvent.phoneNumber}\nPackage: ${corporateEvent.package || 'N/A'}`,
-          start: corporateEvent.eventDateAndTime,
-          end: new Date(corporateEvent.eventDateAndTime.getTime() + 4 * 60 * 60 * 1000),
-        }, user.googleRefreshToken);
-
-        if (eventId && eventId !== corporateEvent.googleCalendarEventId) {
-          corporateEvent.googleCalendarEventId = eventId;
-          await corporateEvent.save();
-        }
-      }
-    }
+    await syncShoot(corporateEvent, 'corporate');
 
     res.status(200).json({ success: true, data: corporateEvent });
   } catch (error: any) {
@@ -192,12 +160,7 @@ export const deleteCorporateEvent = async (req: AuthRequest, res: Response): Pro
       res.status(404).json({ success: false, message: 'Corporate Event record not found' });
       return;
     }
-    if (corporateEvent.googleCalendarEventId && req.user) {
-      const user = await User.findById(req.user.id).select('+googleRefreshToken');
-      if (user?.googleRefreshToken) {
-        await googleCalendarService.deleteEvent(corporateEvent.googleCalendarEventId, user.googleRefreshToken);
-      }
-    }
+    await syncCalendarEvent(corporateEvent.googleCalendarEventId, null);
 
     res.status(200).json({ success: true, data: {} });
   } catch (error: any) {

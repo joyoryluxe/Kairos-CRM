@@ -1,70 +1,3 @@
-// import mongoose, { Document, Schema } from 'mongoose';
-
-// export interface IMaternity extends Document {
-//   clientName: string;
-//   address: {
-//     street: string;
-//     city: string;
-//     state: string;
-//     zipCode: string;
-//   };
-//   phoneNumber: string;
-//   birthDate?: Date;
-//   babyName?: string;
-//   package?: string;
-//   expenses?: number;
-//   advance?: number;
-//   total?: number;
-//   extras?: number;
-//   shootDateAndTime?: Date;
-// }
-
-// const MaternitySchema: Schema = new Schema(
-//   {
-//     clientName: { type: String, required: true },
-//     address: {
-//       street: { type: String, default: '' },
-//       city: { type: String, default: '' },
-//       state: { type: String, default: '' },
-//       zipCode: { type: String, default: '' },
-//     },
-//     phoneNumber: { type: String, required: true },
-//     birthDate: { type: Date },
-//     babyName: { type: String },
-//     package: { type: String },
-//     expenses: { type: Number, default: 0 },
-//     advance: { type: Number, default: 0 },
-//     total: { type: Number, default: 0 },
-//     extras: { type: Number, default: 0 },
-//     shootDateAndTime: { type: Date },
-//   },
-//   { timestamps: true }
-// );
-
-// export default mongoose.model<IMaternity>('Maternity', MaternitySchema);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import mongoose, { Document, Schema } from 'mongoose';
 import Package from './Package';
 
@@ -193,7 +126,8 @@ const MaternitySchema = new Schema<IMaternity>(
 // You never manually set total/advance/balance — they're always derived.
 MaternitySchema.pre('save', async function (next) {
   // 1. If a package is selected but price is 0, auto-fill its base price from DB
-  if (this.package && (this.packagePrice === 0 || this.isModified('package'))) {
+  // A price typed by hand (after bargaining) always wins over the package's list price.
+  if (this.package && !this.packagePrice) {
     const pkg = await Package.findOne({ name: this.package, category: 'Maternity', isActive: true });
     if (pkg) {
       this.packagePrice = pkg.price;
@@ -214,51 +148,6 @@ MaternitySchema.pre('save', async function (next) {
 
   // 6. Profit = total billed - your expenses
   this.profit = this.total - (this.expenses || 0);
-
-  next();
-});
-
-// This middleware handles the update path (not just save)
-MaternitySchema.pre('findOneAndUpdate', async function (next) {
-  const update = this.getUpdate() as any;
-  if (!update) return next();
-
-  // Pull the update fields to recalculate
-  const packageName = update.package ?? update['$set']?.package;
-  let packagePrice = update.packagePrice ?? update['$set']?.packagePrice ?? 0;
-
-  // If package is changed but price is not set, look it up
-  if (packageName && packagePrice === 0) {
-    const pkg = await Package.findOne({ name: packageName, category: 'Maternity', isActive: true });
-    if (pkg) {
-      packagePrice = pkg.price;
-    }
-  }
-
-  const extras = update.extras ?? update['$set']?.extras ?? [];
-  const payments = update.payments ?? update['$set']?.payments ?? [];
-
-  const extrasTotal = extras.reduce((sum: number, e: IExtra) => sum + e.amount, 0);
-  const total = packagePrice + extrasTotal;
-  const advance = payments.reduce((sum: number, p: IPayment) => sum + p.amount, 0);
-  const balance = total - advance;
-  
-  const expenses = update.expenses ?? update['$set']?.expenses ?? 0;
-  const profit = total - expenses;
-  
-  // Inject calculated fields into the update
-  this.setUpdate({
-    ...update,
-    $set: {
-      ...(update['$set'] || {}),
-      packagePrice,
-      extrasTotal,
-      total,
-      advance,
-      balance,
-      profit
-    },
-  });
 
   next();
 });

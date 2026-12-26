@@ -69,7 +69,7 @@ userSchema.methods.createPasswordResetToken = function (): string {
     .update(resetToken)
     .digest("hex");
 
-  this.resetPasswordExpire = new Date(Date.now() + 10 * 60 * 1000);
+  this.resetPasswordExpire = new Date(Date.now() + 30 * 60 * 1000);
 
   return resetToken;
 };

@@ -103,6 +103,9 @@
     }
     .tag-shoot { background: #dcfce7; color: #166534; }
     .tag-deadline { background: #fee2e2; color: #991b1b; }
+    .tag-late { background: #fee2e2; color: #991b1b; }
+    .tag-follow { background: #fef3c7; color: #92400e; }
+    .link { display: inline-block; margin: 8px 12px 0 0; font-size: 13px; font-weight: 600; color: #4f46e5; text-decoration: none; }
     .tag-inquiry { background: #e0e7ff; color: #3730a3; }
   </style>
 </head>
@@ -135,6 +138,41 @@
         {{/if}}
       </div>
 
+      <!-- Follow-ups Section -->
+      {{#if hasFollowUps}}
+      <div class="section">
+        <div class="section-title">📞 People to Contact Today</div>
+        {{#each followUps}}
+          <div class="item-card">
+            <div class="item-header">
+              <span class="client-name">{{action}}: {{client}}</span>
+              {{#if late}}<span class="item-type tag-late">{{late}}</span>{{else}}<span class="item-type tag-follow">Today</span>{{/if}}
+            </div>
+            <div class="item-title">{{type}} · {{stage}}{{#if phone}} · {{phone}}{{/if}}</div>
+            {{#if note}}<div class="item-meta">{{note}}</div>{{/if}}
+            {{#if last}}<div class="item-meta">Last: {{last}}</div>{{/if}}
+            {{#if whatsapp}}<a class="link" href="{{whatsapp}}">WhatsApp</a>{{/if}}<a class="link" href="{{link}}">Open in CRM</a>
+          </div>
+        {{/each}}
+      </div>
+      {{/if}}
+
+      {{#if hasMeetings}}
+      <div class="section">
+        <div class="section-title">🤝 Today's Meetings</div>
+        {{#each meetings}}
+          <div class="item-card">
+            <div class="item-header">
+              <span class="client-name">{{client}}</span>
+              <span class="item-type tag-follow">{{time}}</span>
+            </div>
+            {{#if location}}<div class="item-title">📍 {{location}}</div>{{/if}}
+            <a class="link" href="{{link}}">Open in CRM</a>
+          </div>
+        {{/each}}
+      </div>
+      {{/if}}
+
       <!-- Deadlines Section -->
       <div class="section">
         <div class="section-title">
@@ -158,7 +196,7 @@
       <!-- Inquiries Section -->
       <div class="section">
         <div class="section-title">
-          📧 Today's Inquiries
+          📧 New Enquiries (since yesterday)
         </div>
         {{#if hasInquiries}}
           {{#each inquiries}}
@@ -171,13 +209,13 @@
             </div>
           {{/each}}
         {{else}}
-          <div class="empty-state">No new inquiries today.</div>
+          <div class="empty-state">No new enquiries.</div>
         {{/if}}
       </div>
     </div>
 
     <div class="footer">
-      Generated automatically by KAIROS CRM Cron Service<br>
+      Sent every morning by KAIROS CRM<br>
       © 2026 KAIROS Studio
     </div>
   </div>

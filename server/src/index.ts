@@ -12,18 +12,23 @@ import router from "./routes";
 import { errorHandler } from "./middleware/errorHandler";
 import { notFound } from "./middleware/notFound";
 import { cronService } from "./services/cronService";
+import { ensureAdmin } from "./controllers/authController";
+import { mcpRouter } from "./mcp";
 
 const app: Application = express();
 const server = http.createServer(app);
 
 // ─── Connect DB ───────────────────────────────────────────────────────────────
-// Connect DB in background — Mongoose buffers any incoming requests
-connectDB();
+// Requests that arrive while it is connecting simply wait.
+connectDB()
+  .then(ensureAdmin)
+  .catch((error) => console.error("Startup check failed:", error.message));
 
-// Initialize Cron Jobs
 cronService.init();
 
 // ─── Security Middleware ───────────────────────────────────────────────────────
+// The hosting service sits in front of this app; this lets rate limits see each visitor separately.
+app.set("trust proxy", 1);
 app.use(helmet());
 
 // CORS configuration to allow multiple origins
@@ -32,15 +37,13 @@ const allowedOrigins = env.CLIENT_ORIGIN.split(",").map(origin => origin.trim().
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests with no origin, localhost, local network IPs, or matched allowedOrigins
+      // No origin = not a browser page. Local addresses are only for development.
+      const local = /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/;
       if (
         !origin ||
-        origin.includes("localhost") ||
-        origin.includes("127.0.0.1") ||
-        origin.includes("192.168.") ||
-        origin.includes("10.") ||
-        allowedOrigins.indexOf(origin) !== -1 ||
-        allowedOrigins.includes("*")
+        allowedOrigins.includes(origin) ||
+        origin === env.APP_URL ||
+        (env.NODE_ENV !== "production" && local.test(origin))
       ) {
         return callback(null, true);
       }
@@ -62,12 +65,14 @@ app.use(
 );
 
 // ─── General Middleware ────────────────────────────────────────────────────────
-app.use(morgan(env.NODE_ENV === "production" ? "combined" : "dev"));
+// The connector address contains a secret, so it is never written to the logs.
+app.use(morgan(env.NODE_ENV === "production" ? "combined" : "dev", { skip: (req) => req.url.startsWith("/mcp") || req.url.includes("resetpassword") }));
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 
 // ─── Routes ───────────────────────────────────────────────────────────────────
 app.use("/api", router);
+app.use("/mcp", mcpRouter);
 
 // ─── Health Check ─────────────────────────────────────────────────────────────
 app.get("/health", (_req, res) => {

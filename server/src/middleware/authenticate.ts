@@ -1,42 +1,41 @@
 import { Request, Response, NextFunction } from "express";
 import { verifyToken } from "../utils/jwt";
+import { User } from "../models/User";
 
 export interface AuthRequest extends Request {
-  user?: { id: string; role: string };
+  user?: { id: string; role: string; name: string };
 }
 
-export const authenticate = (
-  req: AuthRequest,
-  res: Response,
-  next: NextFunction
-): void => {
+export const authenticate = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   const authHeader = req.headers.authorization;
-
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    res
-      .status(401)
-      .json({ success: false, message: "No token provided" });
+    res.status(401).json({ success: false, message: "Please sign in" });
     return;
   }
 
-  const token = authHeader.split(" ")[1];
-
+  let id: string;
   try {
-    const decoded = verifyToken(token);
-    req.user = { id: decoded.id, role: decoded.role };
-    next();
+    id = verifyToken(authHeader.split(" ")[1]).id;
   } catch {
-    res
-      .status(401)
-      .json({ success: false, message: "Invalid or expired token" });
+    res.status(401).json({ success: false, message: "Your session has expired. Please sign in again." });
+    return;
   }
+
+  // Looked up every time, so removing someone from the team locks them out straight away.
+  const user = await User.findById(id).select("name role isActive");
+  if (!user || user.isActive === false) {
+    res.status(401).json({ success: false, message: "This account no longer has access" });
+    return;
+  }
+  req.user = { id, role: user.role, name: user.name };
+  next();
 };
 
 export const authorize =
   (...roles: string[]) =>
   (req: AuthRequest, res: Response, next: NextFunction): void => {
     if (!req.user || !roles.includes(req.user.role)) {
-      res.status(403).json({ success: false, message: "Access denied" });
+      res.status(403).json({ success: false, message: "Only the admin can do this" });
       return;
     }
     next();

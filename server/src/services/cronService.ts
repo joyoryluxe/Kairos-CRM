@@ -2,411 +2,292 @@ import cron from 'node-cron';
 import Maternity from '../models/Maternity';
 import CorporateEvent from '../models/CorporateEvent';
 import Influencer from '../models/Influencer';
-import Lead from '../models/Lead';
+import Lead, { CLOSED_STATUSES, ILead } from '../models/Lead';
 import Edit from '../models/Edit';
 import NotificationLog from '../models/NotificationLog';
-import { emailService } from './emailService';
+import { emailService, EmailOptions } from './emailService';
+import { getAgenda } from './leadService';
+import { env } from '../config/env';
+import {
+  addDaysToKey, formatDate, formatDateTime, formatTime, istDateKey, istDayEnd, istDayStart, istDaysUntil, istMinutesNow, TZ,
+} from '../utils/ist';
+import { whatsappNumber } from '../utils/text';
 
-const ADMIN_EMAIL = 'kairosstudio45@gmail.com';
+// Mail goes out only in the daytime, India time.
+const FIRST_MAIL = 8 * 60;
+const DIGEST_TIME = 8 * 60 + 30;
+const LAST_MAIL = 21 * 60;
+
+/** Lead follow-up mails: this many days before the date, and on the day itself. */
+const LEAD_REMINDER_DAYS = [4, 1, 0];
+
+const SHOOTS = [
+  { model: Maternity as any, field: 'shootDateAndTime', name: 'babyName', label: 'Maternity', fallback: 'Newborn Shoot' },
+  { model: CorporateEvent as any, field: 'eventDateAndTime', name: 'eventName', label: 'Corporate', fallback: 'Event' },
+  { model: Influencer as any, field: 'shootDateAndTime', name: 'shootName', label: 'Influencer', fallback: 'Shoot' },
+];
+
+const onDay = (key: string) => ({ $gte: istDayStart(key), $lte: istDayEnd(key) });
+const inDays = (n: number) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
+
+export const leadCard = (lead: ILead) => ({
+  client: lead.clientName,
+  action: lead.followUpAction || 'Call',
+  type: lead.eventType,
+  stage: lead.status,
+  phone: lead.phoneNumber || '',
+  note: lead.followUpNote || '',
+  last: [...lead.activities].reverse().find((a) => a.note && ['note', 'call', 'whatsapp', 'email', 'meeting'].includes(a.type))?.note || lead.notes || '',
+  date: lead.nextFollowUpDate ? formatDate(lead.nextFollowUpDate) : '',
+  whatsapp: whatsappNumber(lead.phoneNumber) ? `https://wa.me/${whatsappNumber(lead.phoneNumber)}` : '',
+  link: `${env.APP_URL}/dashboard/leads/${lead._id}`,
+});
 
 class CronService {
-    /**
-     * Initialize all cron jobs
-     */
-    init() {
-        // Run every minute 
-        cron.schedule('* * * * *', async () => {
-            console.log('Running per-minute email reminder jobs...');
-            await this.checkShootReminders();
-            await this.checkDeadlineReminders();
-            await this.checkBirthdayReminders();
-            await this.checkLeadAndEditReminders();
-        });
+  private running = false;
 
-        // Run daily digest at 8:30 AM
-        cron.schedule('30 8 * * *', async () => {
-            console.log('Running daily digest email job...');
-            await this.sendDailyDigest();
-        });
+  init() {
+    // Checking every few minutes means a mail still goes out later the same day
+    // if the server was asleep or the mail service was down at the exact minute.
+    cron.schedule('*/5 * * * *', () => this.tick(), { timezone: TZ });
+    setTimeout(() => this.tick(), 20_000);
+    console.log('Reminders are on (India time)');
+  }
 
-        console.log('Cron Service initialized successfully');
-    }
-
-    /**
-     * Helper to check if a notification was already sent
-     */
-    private async shouldSend(recordId: any, type: string, meta?: any): Promise<boolean> {
-        const query: any = { recordId, type };
-        if (meta?.dateKey) query['meta.dateKey'] = meta.dateKey;
-        if (meta?.year) query['meta.year'] = meta.year;
-
-        const existing = await NotificationLog.findOne(query);
-        return !existing;
-    }
-
-    /**
-     * Helper to log a sent notification
-     */
-    private async logSent(recordId: any, modelName: string, type: string, meta?: any) {
-        await NotificationLog.create({
-            recordId,
-            modelName,
-            type,
-            meta
-        });
-    }
-
-    /**
-     * Check for shoots happening tomorrow
-     */
-    private async checkShootReminders() {
-        const tomorrow = new Date();
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        const startOfTomorrow = new Date(tomorrow.setHours(0, 0, 0, 0));
-        const endOfTomorrow = new Date(tomorrow.setHours(23, 59, 59, 999));
-        const dateKey = new Date().toISOString().split('T')[0];
-
-        const models = [
-            { model: Maternity, field: 'shootDateAndTime', nameField: 'babyName', modelName: 'Maternity' },
-            { model: CorporateEvent, field: 'eventDateAndTime', nameField: 'eventName', modelName: 'CorporateEvent' },
-            { model: Influencer, field: 'shootDateAndTime', nameField: 'shootName', modelName: 'Influencer' }
-        ];
-
-        for (const { model, field, nameField, modelName } of models) {
-            const records = await (model as any).find({
-                [field]: { $gte: startOfTomorrow, $lte: endOfTomorrow }
-            });
-
-            for (const record of records) {
-                const type = `shoot-reminder-${field}`;
-                if (await this.shouldSend(record._id, type, { dateKey })) {
-                    await emailService.sendEmail({
-                        to: ADMIN_EMAIL,
-                        subject: `Shoot Reminder: ${record.clientName} tomorrow!`,
-                        template: 'shoot-reminder',
-                        context: {
-                            clientName: record.clientName!,
-                            shootName: (record as any)[nameField] || 'your shoot',
-                            shootDate: record[field].toLocaleString(),
-                            location: (record as any).address ? `${record.address.city}, ${record.address.state}` : ''
-                        }
-                    });
-                    await this.logSent(record._id, modelName, type, { dateKey });
-                }
-            }
-        }
-    }
-
-    /**
-     * Check for deadlines approaching in 1-3 days
-     */
-    private async checkDeadlineReminders() {
-        const today = new Date();
-        const dateKey = today.toISOString().split('T')[0];
-
-        // Check for 1, 2, and 3 days before
-        for (let i = 1; i <= 3; i++) {
-            const targetDate = new Date();
-            targetDate.setDate(today.getDate() + i);
-            const startOfTarget = new Date(targetDate.setHours(0, 0, 0, 0));
-            const endOfTarget = new Date(targetDate.setHours(23, 59, 59, 999));
-
-            const models = [
-                { model: Maternity, nameField: 'babyName', modelName: 'Maternity' },
-                { model: CorporateEvent, nameField: 'eventName', modelName: 'CorporateEvent' },
-                { model: Influencer, nameField: 'shootName', modelName: 'Influencer' }
-            ];
-
-            for (const { model, nameField, modelName } of models) {
-                const records = await (model as any).find({
-                    deliveryDeadline: { $gte: startOfTarget, $lte: endOfTarget }
-                });
-
-                for (const record of records) {
-                    const type = `deadline-countdown-${i}`;
-                    if (await this.shouldSend(record._id, type, { dateKey })) {
-                        await emailService.sendEmail({
-                            to: ADMIN_EMAIL,
-                            subject: `Deadline Reminder: ${record.clientName} in ${i} days`,
-                            template: 'deadline-reminder',
-                            context: {
-                                clientName: record.clientName!,
-                                shootName: (record as any)[nameField] || 'the project',
-                                deadlineDate: record.deliveryDeadline.toLocaleDateString(),
-                                daysRemaining: i
-                            }
-                        });
-                        await this.logSent(record._id, modelName, type, { dateKey });
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * Check for birthdays today and in the next 7 days
-     */
-    private async checkBirthdayReminders() {
-        const today = new Date();
-
-        // Check for today (i=0) and the next 7 days (i=1 to 7)
-        for (let i = 0; i <= 7; i++) {
-            const targetDate = new Date();
-            targetDate.setDate(today.getDate() + i);
-            const month = targetDate.getMonth() + 1;
-            const day = targetDate.getDate();
-            const year = today.getFullYear();
-
-            // Birthdays are only in Maternity model currently
-            const records = await Maternity.find({
-                birthDate: { $exists: true }
-            });
-
-            for (const record of records) {
-                if (record.birthDate) {
-                    const bDate = new Date(record.birthDate);
-                    if (bDate.getMonth() + 1 === month && bDate.getDate() === day) {
-                        if (i === 0) {
-                            // Actual birthday today
-                            const type = 'birthday-reminder';
-                            if (await this.shouldSend(record._id, type, { year })) {
-                                await emailService.sendEmail({
-                                    to: ADMIN_EMAIL,
-                                    subject: `Birthday Reminder: ${record.babyName || record.clientName} 🎂`,
-                                    template: 'birthday-reminder',
-                                    context: {
-                                        clientName: record.clientName!,
-                                        babyName: record.babyName || 'Baby'
-                                    }
-                                });
-                                await this.logSent(record._id, 'Maternity', type, { year });
-                            }
-                        } else {
-                            // Countdown reminder
-                            const type = `birthday-countdown-${i}`;
-                            const dateKey = today.toISOString().split('T')[0]; // Sent today for a birthday in i days
-                            if (await this.shouldSend(record._id, type, { dateKey })) {
-                                await emailService.sendEmail({
-                                    to: ADMIN_EMAIL,
-                                    subject: `Upcoming Birthday: ${record.babyName || record.clientName} in ${i} days!`,
-                                    template: 'admin-notification',
-                                    context: {
-                                        title: 'Upcoming Birthday Reminder',
-                                        message: `${record.babyName || 'Baby'} (Client: ${record.clientName}) has a birthday in ${i} days.`,
-                                        details: [
-                                            { label: 'Baby Name', value: record.babyName || 'N/A' },
-                                            { label: 'Client', value: record.clientName },
-                                            { label: 'Birthday', value: bDate.toLocaleDateString() },
-                                            { label: 'Days Remaining', value: `${i} days` }
-                                        ]
-                                    }
-                                });
-                                await this.logSent(record._id, 'Maternity', type, { dateKey });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * Check for Lead and Edit reminders (Status changes and Deadlines)
-     */
-    private async checkLeadAndEditReminders() {
-        const today = new Date();
-        const dateKey = today.toISOString().split('T')[0];
-
-        // 1. Leads: Booked Recently (Status update)
-        const bookedLeads = await Lead.find({
-            status: 'Booked',
-            updatedAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } // Booked in last 24h
-        });
-
-        for (const lead of bookedLeads) {
-            const type = `lead-status-booked`;
-            if (await this.shouldSend(lead._id, type, { dateKey })) {
-                await emailService.sendEmail({
-                    to: ADMIN_EMAIL,
-                    subject: `Lead Confirmed: ${lead.clientName}`,
-                    template: 'admin-notification',
-                    context: {
-                        title: 'Lead Status: Booked',
-                        message: `${lead.clientName} has confirmed their booking!`,
-                        details: [
-                            { label: 'Client', value: lead.clientName },
-                            { label: 'Event Type', value: lead.eventType },
-                            { label: 'Event Date', value: lead.eventDate ? lead.eventDate.toLocaleDateString() : 'N/A' }
-                        ]
-                    }
-                });
-                await this.logSent(lead._id, 'Lead', type, { dateKey });
-            }
-        }
-
-        // 2. Leads: Follow-up Countdown (3, 2, 1 days)
-        for (let i = 1; i <= 3; i++) {
-            const targetDate = new Date();
-            targetDate.setDate(today.getDate() + i);
-            const startOfTarget = new Date(targetDate.setHours(0, 0, 0, 0));
-            const endOfTarget = new Date(targetDate.setHours(23, 59, 59, 999));
-
-            const followUpLeads = await Lead.find({
-                nextFollowUpDate: { $gte: startOfTarget, $lte: endOfTarget },
-                status: { $nin: ['Booked', 'Lost'] } // Only follow up on active potentials
-            });
-
-            for (const lead of followUpLeads) {
-                const type = `lead-followup-countdown-${i}`;
-                if (await this.shouldSend(lead._id, type, { dateKey })) {
-                    await emailService.sendEmail({
-                        to: ADMIN_EMAIL,
-                        subject: `Lead Follow-up: ${lead.clientName} in ${i} days`,
-                        template: 'admin-notification',
-                        context: {
-                            title: 'Lead Follow-up Reminder',
-                            message: `Time to follow up with ${lead.clientName} in ${i} days.`,
-                            details: [
-                                { label: 'Client', value: lead.clientName },
-                                { label: 'Phone', value: lead.phoneNumber },
-                                { label: 'Status', value: lead.status },
-                                { label: 'Follow-up Date', value: lead.nextFollowUpDate!.toLocaleDateString() }
-                            ]
-                        }
-                    });
-                    await this.logSent(lead._id, 'Lead', type, { dateKey });
-                }
-            }
-        }
-
-        // 3. Edits: Done Recently
-        const finishedEdits = await Edit.find({
-            status: 'Done',
-            updatedAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }
-        });
-
-        for (const edit of finishedEdits) {
-            const type = `edit-status-done`;
-            if (await this.shouldSend(edit._id, type, { dateKey })) {
-                await emailService.sendEmail({
-                    to: ADMIN_EMAIL,
-                    subject: `Edit Finished: ${edit.title}`,
-                    template: 'admin-notification',
-                    context: {
-                        title: 'Edit Status: Done',
-                        message: `The editing for project "${edit.title}" for ${edit.clientName} is now complete.`,
-                        details: [
-                            { label: 'Project', value: edit.title },
-                            { label: 'Client', value: edit.clientName },
-                            { label: 'Status', value: edit.status }
-                        ]
-                    }
-                });
-                await this.logSent(edit._id, 'Edit', type, { dateKey });
-            }
-        }
-
-        // 4. Edits: Deadline Countdown (3, 2, 1 days)
-        for (let i = 1; i <= 3; i++) {
-            const targetDate = new Date();
-            targetDate.setDate(today.getDate() + i);
-            const startOfTarget = new Date(targetDate.setHours(0, 0, 0, 0));
-            const endOfTarget = new Date(targetDate.setHours(23, 59, 59, 999));
-
-            const pendingEdits = await Edit.find({
-                deadline: { $gte: startOfTarget, $lte: endOfTarget },
-                status: { $nin: ['Done', 'Delivered'] }
-            });
-
-            for (const edit of pendingEdits) {
-                const type = `edit-deadline-countdown-${i}`;
-                if (await this.shouldSend(edit._id, type, { dateKey })) {
-                    await emailService.sendEmail({
-                        to: ADMIN_EMAIL,
-                        subject: `Edit Deadline: ${edit.title} in ${i} days`,
-                        template: 'admin-notification',
-                        context: {
-                            title: 'Edit Project Deadline Reminder',
-                            message: `The deadline for edit project "${edit.title}" is in ${i} days.`,
-                            details: [
-                                { label: 'Project', value: edit.title },
-                                { label: 'Client', value: edit.clientName },
-                                { label: 'Deadline', value: edit.deadline.toLocaleDateString() },
-                                { label: 'Priority', value: edit.priority }
-                            ]
-                        }
-                    });
-                    await this.logSent(edit._id, 'Edit', type, { dateKey });
-                }
-            }
-        }
-    }
-
-    /**
-     * Send a daily digest email with today's shoots, deadlines, inquiries, and edits
-     */
-    private async sendDailyDigest() {
+  async tick(now: Date = new Date()): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      const minutes = istMinutesNow(now);
+      if (minutes < FIRST_MAIL || minutes > LAST_MAIL) return;
+      const jobs: Array<[string, () => Promise<void>]> = [
+        ['shoot reminders', () => this.shootReminders(now)],
+        ['lead follow-ups', () => this.leadFollowUps(now)],
+        ['meetings', () => this.meetingReminders(now)],
+        ['deadlines', () => this.deadlineReminders(now)],
+        ['birthdays', () => this.birthdayReminders(now)],
+        ['updates', () => this.statusUpdates()],
+      ];
+      if (minutes >= DIGEST_TIME) jobs.unshift(['daily digest', () => this.dailyDigest(now)]);
+      // One failing job must not stop the others.
+      for (const [name, job] of jobs) {
         try {
-            const today = new Date();
-            const startOfDay = new Date(new Date(today).setHours(0, 0, 0, 0));
-            const endOfDay = new Date(new Date(today).setHours(23, 59, 59, 999));
-
-            // 1. Today's Shoots
-            const maternityShoots = await Maternity.find({ shootDateAndTime: { $gte: startOfDay, $lte: endOfDay } });
-            const corporateShoots = await CorporateEvent.find({ eventDateAndTime: { $gte: startOfDay, $lte: endOfDay } });
-            const influencerShoots = await Influencer.find({ shootDateAndTime: { $gte: startOfDay, $lte: endOfDay } });
-
-            // 2. Today's Deadlines
-            const maternityDeadlines = await Maternity.find({ deliveryDeadline: { $gte: startOfDay, $lte: endOfDay } });
-            const corporateDeadlines = await CorporateEvent.find({ deliveryDeadline: { $gte: startOfDay, $lte: endOfDay } });
-            const influencerDeadlines = await Influencer.find({ deliveryDeadline: { $gte: startOfDay, $lte: endOfDay } });
-
-            // 3. Today's Inquiries (Leads inquiryDate)
-            const inquiries = await Lead.find({ inquiryDate: { $gte: startOfDay, $lte: endOfDay } });
-
-            // 4. Today's Edit Deadlines
-            const edits = await Edit.find({ deadline: { $gte: startOfDay, $lte: endOfDay } });
-
-            // Format Data for Template
-            const shoots = [
-                ...maternityShoots.map(s => ({ client: s.clientName, type: 'Maternity', title: s.babyName || 'Newborn Shoot', time: s.shootDateAndTime ? new Date(s.shootDateAndTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'N/A' })),
-                ...corporateShoots.map(s => ({ client: s.clientName, type: 'Corporate', title: s.eventName, time: s.eventDateAndTime ? new Date(s.eventDateAndTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'N/A' })),
-                ...influencerShoots.map(s => ({ client: s.clientName, type: 'Influencer', title: s.shootName, time: s.shootDateAndTime ? new Date(s.shootDateAndTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'N/A' }))
-            ];
-
-            const deadlines = [
-                ...maternityDeadlines.map(s => ({ client: s.clientName, type: 'Maternity', title: s.babyName || 'Delivery' })),
-                ...corporateDeadlines.map(s => ({ client: s.clientName, type: 'Corporate', title: s.eventName })),
-                ...influencerDeadlines.map(s => ({ client: s.clientName, type: 'Influencer', title: s.shootName })),
-                ...edits.map(s => ({ client: s.clientName, type: 'Edit', title: s.title }))
-            ];
-
-            const inquiriesList = inquiries.map(s => ({ client: s.clientName, type: s.eventType, source: s.source }));
-
-            // Only send if there's something to report
-            if (shoots.length > 0 || deadlines.length > 0 || inquiriesList.length > 0) {
-                await emailService.sendEmail({
-                    to: ADMIN_EMAIL,
-                    subject: `☀️ KAIROS Daily Digest - ${today.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`,
-                    template: 'daily-digest',
-                    context: {
-                        date: today.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
-                        shoots,
-                        deadlines,
-                        inquiries: inquiriesList,
-                        hasShoots: shoots.length > 0,
-                        hasDeadlines: deadlines.length > 0,
-                        hasInquiries: inquiriesList.length > 0
-                    }
-                });
-                console.log('Daily digest email sent successfully');
-            } else {
-                console.log('Daily digest: No activity for today, email skipped.');
-            }
+          await job();
         } catch (error) {
-            console.error('Error in daily digest cron job:', error);
+          console.error(`Reminder job "${name}" failed:`, error instanceof Error ? error.message : error);
         }
+      }
+    } finally {
+      this.running = false;
     }
+  }
+
+  /** Sends a mail once per key. If sending fails, the key is freed so the next check tries again. */
+  private async once(key: string, record: { _id?: any; model: string; type: string }, mail: Omit<EmailOptions, 'to'>): Promise<boolean> {
+    if (await NotificationLog.exists({ key })) return false;
+    let entry;
+    try {
+      entry = await NotificationLog.create({ key, recordId: record._id, modelName: record.model, type: record.type });
+    } catch (error: any) {
+      if (error?.code === 11000) return false;
+      throw error;
+    }
+    try {
+      await emailService.sendEmail({ ...mail, to: env.ADMIN_EMAIL });
+      return true;
+    } catch (error) {
+      await NotificationLog.deleteOne({ _id: entry._id });
+      throw error;
+    }
+  }
+
+  private async shootReminders(now: Date) {
+    const tomorrow = addDaysToKey(istDateKey(now), 1);
+    for (const { model, field, name, label, fallback } of SHOOTS) {
+      const records = await model.find({ [field]: onDay(tomorrow), status: { $nin: ['Cancelled', 'Completed'] } });
+      for (const r of records) {
+        await this.once(`shoot-tomorrow:${r._id}:${tomorrow}`, { _id: r._id, model: label, type: 'shoot-reminder' }, {
+          subject: `Shoot Reminder: ${r.clientName} tomorrow!`,
+          template: 'shoot-reminder',
+          context: {
+            clientName: r.clientName,
+            shootName: r[name] || fallback,
+            shootDate: formatDateTime(r[field]),
+            location: [r.address?.street, r.address?.city].filter(Boolean).join(', '),
+          },
+        });
+      }
+    }
+  }
+
+  private async leadFollowUps(now: Date) {
+    const today = istDateKey(now);
+    const leads = await Lead.find({
+      nextFollowUpDate: { $gte: istDayStart(today), $lte: istDayEnd(addDaysToKey(today, LEAD_REMINDER_DAYS[0])) },
+      status: { $nin: CLOSED_STATUSES },
+    });
+    for (const lead of leads) {
+      const due = istDateKey(lead.nextFollowUpDate!);
+      const left = istDaysUntil(lead.nextFollowUpDate!, now);
+      // The nearest reminder that is already due: with 3 days left that is still the 4-day one,
+      // which covers a day when the server was off.
+      const step = [...LEAD_REMINDER_DAYS].sort((a, b) => a - b).find((d) => d >= left)!;
+      // Don't mail at once about a date that was only chosen after that reminder's day.
+      const reminderDay = addDaysToKey(due, -step);
+      if (lead.followUpSetAt && istDateKey(lead.followUpSetAt) >= reminderDay) continue;
+      const card = leadCard(lead);
+      await this.once(`lead-followup:${lead._id}:${due}:${step}`, { _id: lead._id, model: 'Lead', type: 'lead-followup' }, {
+        subject: `${card.action} ${lead.clientName} ${inDays(left)}${left > 1 ? ` (${formatDate(lead.nextFollowUpDate)})` : ''}`,
+        template: 'lead-followup',
+        context: { when: inDays(left), lead: card },
+      });
+    }
+  }
+
+  private async meetingReminders(now: Date) {
+    const tomorrow = addDaysToKey(istDateKey(now), 1);
+    const leads = await Lead.find({ 'meetings.status': 'Scheduled' });
+    for (const lead of leads) {
+      for (const m of lead.meetings) {
+        if (m.status !== 'Scheduled' || istDateKey(m.scheduledAt) !== tomorrow) continue;
+        await this.once(`meeting:${m._id}:${m.scheduledAt.getTime()}`, { _id: lead._id, model: 'Lead', type: 'meeting' }, {
+          subject: `Meeting tomorrow: ${lead.clientName}, ${formatTime(m.scheduledAt)}`,
+          template: 'lead-followup',
+          context: {
+            when: 'tomorrow',
+            meeting: { time: formatDateTime(m.scheduledAt), location: m.location, agenda: m.agenda },
+            lead: { ...leadCard(lead), action: 'Meeting' },
+          },
+        });
+      }
+    }
+  }
+
+  private async deadlineReminders(now: Date) {
+    const today = istDateKey(now);
+    for (let i = 1; i <= 3; i++) {
+      const day = addDaysToKey(today, i);
+      for (const { model, name, label } of SHOOTS) {
+        const records = await model.find({ deliveryDeadline: onDay(day), status: { $nin: ['Cancelled', 'Completed'] } });
+        for (const r of records) {
+          await this.once(`deadline:${r._id}:${day}:${i}`, { _id: r._id, model: label, type: 'deadline' }, {
+            subject: `Deadline Reminder: ${r.clientName} ${inDays(i)}`,
+            template: 'deadline-reminder',
+            context: { clientName: r.clientName, shootName: r[name] || 'the project', deadlineDate: formatDate(r.deliveryDeadline), daysRemaining: i },
+          });
+        }
+      }
+      for (const e of await Edit.find({ deadline: onDay(day), status: { $nin: ['Done', 'Delivered'] } })) {
+        await this.once(`edit-deadline:${e._id}:${day}:${i}`, { _id: e._id, model: 'Edit', type: 'deadline' }, {
+          subject: `Edit Deadline: ${e.title} ${inDays(i)}`,
+          template: 'admin-notification',
+          context: {
+            title: 'Edit Deadline',
+            message: `"${e.title}" has to be delivered ${inDays(i)}.`,
+            details: [
+              { label: 'Client', value: e.clientName }, { label: 'Deadline', value: formatDate(e.deadline) }, { label: 'Priority', value: e.priority },
+            ],
+          },
+        });
+      }
+    }
+  }
+
+  /** A week before (time to offer a birthday shoot), the day before, and on the day. */
+  private async birthdayReminders(now: Date) {
+    const today = istDateKey(now);
+    const babies = await Maternity.find({ birthDate: { $ne: null }, status: { $ne: 'Cancelled' } });
+    for (const i of [7, 1, 0]) {
+      const day = addDaysToKey(today, i);
+      for (const b of babies) {
+        const born = istDateKey(b.birthDate!);
+        if (born.slice(5) !== day.slice(5) || born >= day) continue;
+        const age = Number(day.slice(0, 4)) - Number(born.slice(0, 4));
+        await this.once(`birthday:${b._id}:${day}:${i}`, { _id: b._id, model: 'Maternity', type: 'birthday' }, {
+          subject: `🎂 ${b.babyName || `${b.clientName}'s baby`} turns ${age} ${inDays(i)}`,
+          template: 'admin-notification',
+          context: {
+            title: 'Birthday',
+            message: i === 7 ? 'A good time to offer a birthday shoot.' : 'Send your wishes.',
+            details: [
+              { label: 'Baby', value: b.babyName || '—' }, { label: 'Client', value: b.clientName },
+              { label: 'Phone', value: b.phoneNumber }, { label: 'Birthday', value: formatDate(day) },
+            ],
+          },
+        });
+      }
+    }
+  }
+
+  private async statusUpdates() {
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    for (const l of await Lead.find({ status: 'Booked', updatedAt: { $gte: since } })) {
+      await this.once(`lead-booked:${l._id}`, { _id: l._id, model: 'Lead', type: 'lead-booked' }, {
+        subject: `Lead Confirmed: ${l.clientName}`,
+        template: 'admin-notification',
+        context: {
+          title: 'Lead Booked',
+          message: `${l.clientName} has confirmed the booking!`,
+          details: [{ label: 'Type', value: l.eventType }, { label: 'Event date', value: formatDate(l.eventDate) }],
+        },
+      });
+    }
+    for (const e of await Edit.find({ status: 'Done', updatedAt: { $gte: since } })) {
+      await this.once(`edit-done:${e._id}`, { _id: e._id, model: 'Edit', type: 'edit-done' }, {
+        subject: `Edit Finished: ${e.title}`,
+        template: 'admin-notification',
+        context: {
+          title: 'Edit Done',
+          message: `"${e.title}" for ${e.clientName} is ready.`,
+          details: [{ label: 'Client', value: e.clientName }],
+        },
+      });
+    }
+  }
+
+  /** The morning mail: today's shoots, deadlines, follow-ups and meetings in one place. */
+  private async dailyDigest(now: Date) {
+    const today = istDateKey(now);
+    const key = `digest:${today}`;
+    if (await NotificationLog.exists({ key })) return;
+
+    const shoots: any[] = [];
+    const deadlines: any[] = [];
+    for (const { model, field, name, label, fallback } of SHOOTS) {
+      for (const s of await model.find({ [field]: onDay(today), status: { $ne: 'Cancelled' } }).sort({ [field]: 1 })) {
+        shoots.push({ client: s.clientName, type: label, title: s[name] || fallback, time: formatTime(s[field]), at: s[field] });
+      }
+      for (const s of await model.find({ deliveryDeadline: onDay(today), status: { $nin: ['Cancelled', 'Completed'] } })) {
+        deadlines.push({ client: s.clientName, type: label, title: s[name] || 'Delivery' });
+      }
+    }
+    shoots.sort((a, b) => a.at - b.at);
+    for (const e of await Edit.find({ deadline: onDay(today), status: { $nin: ['Done', 'Delivered'] } })) {
+      deadlines.push({ client: e.clientName, type: 'Edit', title: e.title });
+    }
+
+    const agenda = await getAgenda();
+    const followUps = [...agenda.overdue, ...agenda.today].map(({ lead, days }) => ({
+      ...leadCard(lead), late: days < 0 ? `${-days} day${days === -1 ? '' : 's'} late` : '',
+    }));
+    const meetings = agenda.meetings.filter((m) => m.days === 0).map(({ lead, meeting }) => ({
+      ...leadCard(lead), time: formatTime(meeting.scheduledAt), location: meeting.location,
+    }));
+    const inquiries = (await Lead.find({ inquiryDate: { $gte: istDayStart(addDaysToKey(today, -1)), $lte: istDayEnd(today) } })).map((l) => ({ client: l.clientName, type: l.eventType, source: l.source }));
+
+    if (!shoots.length && !deadlines.length && !followUps.length && !meetings.length && !inquiries.length) return;
+
+    await this.once(key, { model: 'Digest', type: 'daily-digest' }, {
+      subject: `☀️ KAIROS Daily Digest - ${formatDate(now)}`,
+      template: 'daily-digest',
+      context: {
+        date: now.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: TZ }),
+        shoots, deadlines, inquiries, followUps, meetings,
+        hasShoots: shoots.length > 0, hasDeadlines: deadlines.length > 0, hasInquiries: inquiries.length > 0,
+        hasFollowUps: followUps.length > 0, hasMeetings: meetings.length > 0,
+      },
+    });
+  }
 }
 
 export const cronService = new CronService();

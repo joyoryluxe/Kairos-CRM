@@ -18,6 +18,9 @@ interface Env {
   SMTP_USER: string;
   SMTP_PASS: string;
   EMAIL_FROM: string;
+  ADMIN_EMAIL: string;
+  APP_URL: string;
+  MCP_SECRET: string;
 }
 
 const getEnv = (): Env => {
@@ -36,6 +39,9 @@ const getEnv = (): Env => {
     SMTP_USER,
     SMTP_PASS,
     EMAIL_FROM,
+    ADMIN_EMAIL,
+    APP_URL,
+    MCP_SECRET,
   } = process.env;
 
   if (!MONGO_URI) throw new Error("MONGO_URI is required in .env");
@@ -56,6 +62,12 @@ const getEnv = (): Env => {
     SMTP_USER: SMTP_USER || "resend",
     SMTP_PASS: SMTP_PASS || "",
     EMAIL_FROM: EMAIL_FROM || "onboarding@resend.dev",
+    // Where reminders go. Several addresses can be separated by commas.
+    ADMIN_EMAIL: ADMIN_EMAIL || "kairosstudio45@gmail.com",
+    // The address people open the CRM at; used for links inside emails.
+    APP_URL: (APP_URL || "https://crm.kairosstudio.in").replace(/\/$/, ""),
+    // Turns on the Claude connector. Leave empty to keep it off.
+    MCP_SECRET: (MCP_SECRET || "").trim(),
   };
 };
 
